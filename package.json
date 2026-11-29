@@ -1,7 +1,7 @@
 {
   "name": "otools-concat",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "license": "GPL-3.0-or-later",
   "engines": {
@@ -18,7 +18,8 @@
     "test:src": "node --test --experimental-strip-types \"src/**/*.test.ts\"",
     "market:preflight": "node scripts/publish-market.mjs preflight",
     "smoke": "node scripts/smoke-concatd.mjs",
-    "smoke:webview": "node scripts/smoke-webview.mjs"
+    "smoke:webview": "node scripts/smoke-webview.mjs",
+    "test:webview": "node --test scripts/webview-package.integration.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",

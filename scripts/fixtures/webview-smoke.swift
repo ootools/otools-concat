@@ -1,114 +1,217 @@
-// Native WebKit regression harness. Only starts the sidecar passed by the smoke runner.
+// Package harness: serve target assets with a test-only HTML CSP; bridge only host SDK APIs.
 import Cocoa
 import WebKit
 
 let app = NSApplication.shared
-app.setActivationPolicy(.prohibited)
+app.setActivationPolicy(.accessory)
 
-final class WebViewSmoke: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
+final class WebViewSmoke: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavigationDelegate {
     var webview: WKWebView!
+    let root: URL
+    let dist: URL?
+    let projectPath: String
+    let fixturePaths: [String]
     let child = Process()
     let input = Pipe()
     let output = Pipe()
-    let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        + UUID().uuidString.replacingOccurrences(of: "-", with: "")
     var started = false
     var finished = false
-    var lastCheck = "page load"
+    var assets = Set<String>()
+    var lastCheck = "package page load"
+    let handle = "smoke-concatd"
 
-    func finish(_ code: Int32, _ result: [String: Any]) {
+    init(root: String, projectPath: String, fixturePaths: [String]) {
+        self.root = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = self.root.appendingPathComponent("dist", isDirectory: true).resolvingSymlinksInPath()
+        self.dist = candidate.path.hasPrefix(self.root.path + "/") ? candidate : nil
+        self.projectPath = projectPath
+        self.fixturePaths = fixturePaths
+    }
+    func prepareFixtures() throws {
+        // concatd prepares package-owned FFmpeg permissions before its first
+        // stdout (ready). Do not run tools before the real installation boots.
+        for (index, path) in fixturePaths.enumerated() {
+            let tool = Process()
+            tool.executableURL = root.appendingPathComponent("resources/ffmpeg/macos/ffmpeg")
+            tool.arguments = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=1",
+                              "-f", "lavfi", "-i", "sine=frequency=\(index == 0 ? 440 : 660):duration=1", "-c:v", "libx264", "-preset", "ultrafast",
+                              "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-y", path]
+            tool.standardInput = FileHandle.nullDevice
+            tool.standardOutput = FileHandle.nullDevice
+            tool.standardError = FileHandle.standardError
+            try tool.run()
+            tool.waitUntilExit()
+            guard tool.terminationStatus == 0 else { throw NSError(domain: "package fixture FFmpeg failed", code: Int(tool.terminationStatus)) }
+        }
+    }
+    func stopChild() {
+        try? input.fileHandleForWriting.close()
+        if child.isRunning { child.terminate(); child.waitUntilExit() }
+    }
+    func finish(_ code: Int32, _ body: [String: Any]) {
         guard !finished else { return }
         finished = true
-        try? input.fileHandleForWriting.close()
-        if child.isRunning {
-            child.terminate()
-            child.waitUntilExit()
-        }
+        stopChild()
+        var result = body
+        result["mode"] = "package"
+        result["root"] = root.path
+        result["assets"] = assets.sorted()
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
-           let line = String(data: data, encoding: .utf8) {
-            print(line)
-        }
+           let line = String(data: data, encoding: .utf8) { print(line) }
         exit(code)
     }
-
+    func evaluate(_ script: String) {
+        guard !finished else { return }
+        webview.evaluateJavaScript(script) { _, error in
+            if let error = error { self.finish(3, ["phase": "error", "message": "host bridge evaluation: \(error.localizedDescription)"]) }
+        }
+    }
+    func reply(_ id: Int, _ value: Any = NSNull(), _ error: String? = nil) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [id, value, error as Any? ?? NSNull()]),
+              let args = String(data: data, encoding: .utf8) else { return }
+        evaluate("window.__smokeReply.apply(null, \(args)); void 0;")
+    }
+    func event(_ body: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: body),
+              let json = String(data: data, encoding: .utf8) else { return }
+        evaluate("window.__smokeSidecarEvent(\(json)); void 0;")
+    }
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        let html = "<script>window.webkit.messageHandlers.report.postMessage({phase:'origin',origin:location.origin});</script>"
-        task.didReceive(URLResponse(url: task.request.url!, mimeType: "text/html",
-                                   expectedContentLength: html.utf8.count, textEncodingName: "utf-8"))
-        task.didReceive(Data(html.utf8))
+        let prefix = "/otools-concat/dist/"
+        guard let url = task.request.url, url.host == "localhost", url.path.hasPrefix(prefix) else {
+            task.didFailWithError(NSError(domain: "package asset path", code: 400))
+            finish(5, ["phase": "error", "message": "invalid package asset URL"])
+            return
+        }
+        guard let dist else {
+            task.didFailWithError(NSError(domain: "package dist", code: 403))
+            finish(5, ["phase": "error", "message": "package dist resolves outside selected root"])
+            return
+        }
+        let relativePath = String(url.path.dropFirst(prefix.count))
+        let file = dist.appendingPathComponent(relativePath).standardizedFileURL.resolvingSymlinksInPath()
+        guard file.path.hasPrefix(dist.path + "/"), let data = try? Data(contentsOf: file) else {
+            task.didFailWithError(NSError(domain: "package asset load", code: 404))
+            finish(5, ["phase": "error", "message": "package asset load failed: \(url.path)"])
+            return
+        }
+        assets.insert(url.path)
+        let mime = ["html": "text/html", "js": "text/javascript", "mjs": "text/javascript", "css": "text/css",
+                    "json": "application/json", "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg",
+                    "woff2": "font/woff2"][file.pathExtension] ?? "application/octet-stream"
+        task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: "utf-8"))
+        if file.pathExtension == "html", let html = String(data: data, encoding: .utf8) {
+            let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'\">"
+            let boundedHTML = html.replacingOccurrences(of: "<head>", with: "<head>\n    " + policy)
+            task.didReceive(Data(boundedHTML.utf8))
+        } else {
+            task.didReceive(data)
+        }
         task.didFinish()
     }
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
-
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(5, ["phase": "error", "message": "package navigation failed: \(error.localizedDescription)"])
+    }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
-        if body["phase"] as? String == "progress" {
-            lastCheck = body["check"] as? String ?? lastCheck
+        guard !finished, message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.protocol == "otools-plugin",
+              message.frameInfo.securityOrigin.host == "localhost",
+              message.frameInfo.request.url?.path == "/otools-concat/dist/index.html",
+              let body = message.body as? [String: Any],
+              let phase = body["phase"] as? String else { return }
+        if message.name == "driverReport" {
+            switch phase {
+            case "progress": lastCheck = body["check"] as? String ?? lastCheck
+            case "done": finish(0, body)
+            case "error": finish(1, body)
+            default: break
+            }
             return
         }
-        if body["phase"] as? String != "origin" {
-            finish(body["phase"] as? String == "done" ? 0 : 1, body)
-            return
-        }
-        guard !started, let origin = body["origin"] as? String else { return }
-        started = true
-        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
-        child.arguments = ["--stdio"]
-        child.standardInput = input
-        child.standardOutput = output
-        child.standardError = FileHandle.standardError
+        guard message.name == "host", phase == "rpc",
+              let id = body["id"] as? Int, id > 0,
+              let method = body["method"] as? String else { return }
+        let args = body["args"] as? [String: Any] ?? [:]
         do {
-            try child.run()
-            let data = try JSONSerialization.data(withJSONObject: ["type": "init", "token": token, "origin": origin])
-            input.fileHandleForWriting.write(data + Data([10]))
-        } catch {
-            finish(2, ["phase": "error", "message": "sidecar startup: \(error)"])
-            return
-        }
-        DispatchQueue.global().async {
-            var buffer = Data()
-            while buffer.count < 65536 {
-                let chunk = self.output.fileHandleForReading.availableData
-                if chunk.isEmpty { break }
-                buffer.append(chunk)
-                guard let newline = buffer.firstIndex(of: 10) else { continue }
-                guard let ready = try? JSONSerialization.jsonObject(with: buffer.prefix(upTo: newline)) as? [String: Any],
-                      ready["event"] as? String == "ready", ready["protocol"] as? Int == 1,
-                      let port = ready["port"] as? Int, (1...65535).contains(port) else { break }
-                DispatchQueue.main.async {
-                    do {
-                        let client = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
-                        let args = try JSONSerialization.data(withJSONObject: ["http://127.0.0.1:\(port)", self.token])
-                        let script = client + "\nrunWebviewProbe.apply(null, \(String(data: args, encoding: .utf8)!)); void 0;"
-                        self.webview.evaluateJavaScript(script) { _, error in
-                            if let error = error {
-                                self.finish(3, ["phase": "error", "message": "JavaScript evaluation: \(error)"])
+            switch method {
+            case "spawn":
+                guard !started, args["name"] as? String == "concatd", args["args"] as? [String] == ["--stdio"],
+                      (args["options"] as? [String: Any])?["lifetime"] as? String == "view" else {
+                    reply(id, NSNull(), "invalid sidecar spawn"); return
+                }
+                started = true
+                child.executableURL = root.appendingPathComponent("bin/concatd-macos")
+                child.currentDirectoryURL = root
+                child.arguments = ["--stdio"]
+                child.standardInput = input
+                child.standardOutput = output
+                child.standardError = FileHandle.standardError
+                try child.run()
+                reply(id, ["handle": handle])
+                DispatchQueue.global().async {
+                    var preparedFixtures = false
+                    while true {
+                        let data = self.output.fileHandleForReading.availableData
+                        if data.isEmpty { break }
+                        if !preparedFixtures {
+                            do { try self.prepareFixtures(); preparedFixtures = true }
+                            catch {
+                                DispatchQueue.main.async {
+                                    self.finish(2, ["phase": "error", "message": "package fixture generation failed: \(error.localizedDescription)"])
+                                }
+                                return
                             }
                         }
-                    } catch {
-                        self.finish(3, ["phase": "error", "message": "client script: \(error)"])
+                        let text = String(decoding: data, as: UTF8.self)
+                        DispatchQueue.main.async {
+                            self.event(["handle": self.handle, "event": "output", "stream": "stdout", "data": text])
+                        }
                     }
+                    DispatchQueue.main.async { self.event(["handle": self.handle, "event": "exit"]) }
                 }
-                return
+            case "writeStdin":
+                guard child.isRunning, args["handle"] as? String == handle,
+                      let text = args["data"] as? String, text.utf8.count <= 65536 else {
+                    reply(id, NSNull(), "invalid sidecar stdin"); return
+                }
+                try input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+                reply(id)
+            case "kill":
+                guard args["handle"] as? String == handle else { reply(id, NSNull(), "invalid sidecar handle"); return }
+                stopChild(); reply(id)
+            case "savedProject":
+                let data = try Data(contentsOf: URL(fileURLWithPath: projectPath))
+                reply(id, try JSONSerialization.jsonObject(with: data))
+            default: reply(id, NSNull(), "unsupported host bridge operation")
             }
-            DispatchQueue.main.async {
-                self.finish(2, ["phase": "error", "message": "sidecar handshake missing or invalid"])
-            }
-        }
+        } catch { reply(id, NSNull(), "host bridge \(method) failed: \(error.localizedDescription)") }
     }
 }
 
-guard CommandLine.arguments.count == 3 else {
-    fputs("usage: webview-smoke <concatd> <client-script>\n", stderr)
+guard CommandLine.arguments.count == 7 else {
+    fputs("usage: webview-smoke <package-root> <host-bridge> <driver-script> <project-path> <input-path> <picked-input-path>\n", stderr)
     exit(2)
 }
-let smoke = WebViewSmoke()
+let smoke = WebViewSmoke(root: CommandLine.arguments[1], projectPath: CommandLine.arguments[4], fixturePaths: Array(CommandLine.arguments[5...6]))
 let config = WKWebViewConfiguration()
 config.setURLSchemeHandler(smoke, forURLScheme: "otools-plugin")
-config.userContentController.add(smoke, name: "report")
-smoke.webview = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: config)
+config.userContentController.add(smoke, name: "host")
+let driverWorld = WKContentWorld.world(name: "ConcatSmokeDriver")
+config.userContentController.add(smoke, contentWorld: driverWorld, name: "driverReport")
+let hostBridge = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
+let driver = try String(contentsOfFile: CommandLine.arguments[3], encoding: .utf8)
+config.userContentController.addUserScript(WKUserScript(source: hostBridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+config.userContentController.addUserScript(WKUserScript(source: driver, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: driverWorld))
+smoke.webview = WKWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 720), configuration: config)
+smoke.webview.navigationDelegate = smoke
+// Keep the view attached to a visible, non-activating window so WebKit schedules UI work.
+let window = NSWindow(contentRect: smoke.webview.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+window.title = "Concat package smoke — closes automatically"
+window.contentView = smoke.webview
+window.orderFront(nil)
 smoke.webview.load(URLRequest(url: URL(string: "otools-plugin://localhost/otools-concat/dist/index.html")!))
-DispatchQueue.main.asyncAfter(deadline: .now() + 75) {
-    smoke.finish(4, ["phase": "error", "message": "WebKit smoke timed out after: \(smoke.lastCheck)"])
+DispatchQueue.main.asyncAfter(deadline: .now() + 65) {
+    smoke.finish(4, ["phase": "error", "message": "package WebKit smoke timed out after: \(smoke.lastCheck)"])
 }
 app.run()

@@ -1,5 +1,5 @@
 /** 编辑器中央状态：工程（reactive）+ 历史 + sidecar 客户端 + 播放/导出动作。 */
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, shallowRef } from 'vue';
 import { t } from '../i18n.ts';
 import {
   DEFAULT_TEXT_STYLE,
@@ -33,7 +33,7 @@ export const playing = ref(false);
 
 export const serviceState = ref<'connecting' | 'ready' | 'error'>('connecting');
 export const serviceError = ref<string | null>(null);
-export const client = ref<ConcatdClient | null>(null);
+export const client = shallowRef<ConcatdClient | null>(null);
 
 export const importState = ref<'idle' | 'importing'>('idle');
 export const exportState = ref<{ active: boolean; percent: number; message: string }>({
@@ -87,46 +87,73 @@ function mediaErrorMessage(error: unknown): string {
 
 // —— 服务连接 ——
 
-export async function connectService(): Promise<void> {
+let connectionAttempt: Promise<ConcatdClient | null> | null = null;
+
+export function connectService(): Promise<ConcatdClient | null> {
+  if (connectionAttempt) return connectionAttempt;
+  if (serviceState.value === 'ready' && client.value) return Promise.resolve(client.value);
   serviceState.value = 'connecting';
   serviceError.value = null;
-  try {
-    const connection = await adapter.connect();
-    client.value = await createReadyClient(connection);
-    serviceState.value = 'ready';
-  } catch (error) {
-    client.value = null;
-    serviceState.value = 'error';
-    serviceError.value = mediaErrorMessage(error);
-  }
+  connectionAttempt = (async () => {
+    try {
+      const connection = await adapter.connect();
+      const readyClient = await createReadyClient(connection);
+      client.value = readyClient;
+      serviceState.value = 'ready';
+      return readyClient;
+    } catch (error) {
+      client.value = null;
+      serviceState.value = 'error';
+      serviceError.value = mediaErrorMessage(error);
+      return null;
+    }
+  })().finally(() => { connectionAttempt = null; });
+  return connectionAttempt;
 }
 
 // —— 导入 ——
 
+let importQueue: Promise<void> = Promise.resolve();
+let pendingImportCount = 0;
+
 export async function importPaths(paths: string[]): Promise<void> {
   if (!paths.length) return;
-  if (!client.value) {
-    showToast(t('errorSidecar'));
-    return;
-  }
+  const batch = [...paths];
+  // Open-file/drop events can arrive before the mounted connection finishes health.
+  const readiness = serviceState.value === 'connecting'
+    ? connectService()
+    : Promise.resolve(serviceState.value === 'ready' ? client.value : null);
+  pendingImportCount++;
   importState.value = 'importing';
-  try {
-    for (const path of paths) {
-      const probe: ProbeResponse = await client.value.probe(path);
-      if (project.media.some((asset) => asset.id === probe.mediaId)) continue;
-      project.media.push({
-        id: probe.mediaId,
-        path,
-        info: probe.info,
-        previewMode: probe.previewMode,
-        thumb: client.value.thumbUrl(probe.mediaId, Math.min(1, probe.info.duration / 3 || 0)),
-      });
+  const task = importQueue.then(async () => {
+    const currentClient = await readiness;
+    if (!currentClient) {
+      showToast(t('errorSidecar'));
+      return;
     }
-  } catch (error) {
-    const reason = mediaErrorMessage(error);
-    showToast(t('importFailed', { reason }));
+    try {
+      for (const path of batch) {
+        const probe: ProbeResponse = await currentClient.probe(path);
+        if (project.media.some((asset) => asset.id === probe.mediaId)) continue;
+        project.media.push({
+          id: probe.mediaId,
+          path,
+          info: probe.info,
+          previewMode: probe.previewMode,
+          thumb: currentClient.thumbUrl(probe.mediaId, Math.min(1, probe.info.duration / 3 || 0)),
+        });
+      }
+    } catch (error) {
+      const reason = mediaErrorMessage(error);
+      showToast(t('importFailed', { reason }));
+    }
+  });
+  // An unexpected batch error must not poison later file events.
+  importQueue = task.catch(() => {});
+  try {
+    await task;
   } finally {
-    importState.value = 'idle';
+    if (--pendingImportCount === 0) importState.value = 'idle';
   }
 }
 

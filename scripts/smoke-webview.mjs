@@ -1,6 +1,7 @@
-/** Exercise the real TS client in WKWebView, not Node's permissive fetch implementation.
- * macOS only; requires Xcode Command Line Tools. Supports --root for extracted packages,
- * --client-source for regression checks against an earlier source, and --keep for diagnostics.
+/** Exercise a target package's real dist assets in native WKWebView (macOS only).
+ * --root selects the repository or an installed/extracted package with an executable sidecar.
+ * --keep retains diagnostics; concatd itself prepares its bundled media-tool permissions.
+ * Source-client transport regressions belong to service-client.test.mjs, not this smoke.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,74 +9,75 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let root = repo;
+let keep = false;
+for (let index = 2; index < process.argv.length; index++) {
+  const arg = process.argv[index];
+  if (arg === '--root' && process.argv[index + 1] && !process.argv[index + 1].startsWith('--')) root = path.resolve(process.argv[++index]);
+  else if (arg === '--keep') keep = true;
+  else throw new Error(`Unsupported or incomplete option: ${arg}. Use --root <package> and/or --keep; source substitution is not package verification.`);
+}
 if (process.platform !== 'darwin') {
-  console.log('SKIP: native WKWebView smoke requires macOS');
+  console.log('SKIP: native WKWebView package smoke requires macOS');
   process.exit(0);
 }
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-function arg(name, fallback) {
-  const index = process.argv.indexOf(`--${name}`);
-  return index < 0 ? fallback : path.resolve(process.argv[index + 1]);
-}
-const root = arg('root', repo);
-const clientSource = arg('client-source', path.join(repo, 'src/host/service.ts'));
+assert.ok(fs.existsSync(path.join(root, 'dist/index.html')), `Missing target frontend: ${root}/dist/index.html. Build or extract the package first.`);
 const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'concat webview 测试-'));
 const env = { ...process.env };
 delete env.FFMPEG_PATH;
 delete env.FFPROBE_PATH;
 function run(command, args, timeout = 30_000) {
-  return execFileSync(command, args, { encoding: 'utf8', env, timeout, maxBuffer: 1024 * 1024 });
+  try {
+    return execFileSync(command, args, { encoding: 'utf8', env, timeout, maxBuffer: 1024 * 1024 });
+  } catch (error) {
+    const wrapped = new Error(`${path.basename(command)} failed (${error.status ?? error.code}):\n${error.stdout ?? ''}\n${error.stderr ?? ''}`);
+    wrapped.status = error.status;
+    wrapped.stdout = String(error.stdout ?? '');
+    wrapped.stderr = String(error.stderr ?? '');
+    throw wrapped;
+  }
 }
 try {
   const input = path.join(workdir, '素材 video.mp4');
+  const pickedInput = path.join(workdir, '另一个素材 picked.mov');
   const project = path.join(workdir, '工程 project.concatproj');
-  run(path.join(root, 'resources/ffmpeg/macos/ffmpeg'), [
-    '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=30:duration=1',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:v', 'libx264', '-preset', 'ultrafast',
-    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-y', input,
-  ]);
-  const compiled = ts.transpileModule(fs.readFileSync(clientSource, 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
-  }).outputText.replace(/^export /gm, '');
-  const script = compiled + `
-async function runWebviewProbe(origin, token) {
-  const checks = [];
-  const check = (condition, message) => { if (!condition) throw new Error(message); checks.push(message); report({phase: 'progress', check: message}); };
-  const report = (value) => window.webkit.messageHandlers.report.postMessage(value);
-  const connection = {origin, token, async dispose() {}};
-  const client = new ConcatdClient(connection);
-  try {
-    await client.status();
-    check(true, 'Window.fetch receiver / health');
-    const ready = await createReadyClient(connection);
-    check(ready instanceof ConcatdClient, 'health-gated client');
-    const media = await client.probe(${JSON.stringify(input)});
-    check(media.info.kind === 'video' && media.info.hasAudio, 'video import / audio probe');
-    for (const revision of [1, 2]) {
-      const contents = JSON.stringify({version: 1, revision, title: '测试 project'});
-      const bytes = new TextEncoder().encode(contents);
-      await client.saveProject(${JSON.stringify(project)}, bytesToBase64(bytes));
-      const loaded = await client.readProject(${JSON.stringify(project)});
-      check(new TextDecoder().decode(base64ToBytes(loaded.dataBase64)) === contents, 'project save/open revision ' + revision);
-    }
-    await client.close();
-    report({phase: 'done', engine: 'WKWebView', origin: location.origin, checks});
-  } catch (error) {
-    report({phase: 'error', message: String(error), checks});
-  }
-}`;
-  const scriptFile = path.join(workdir, 'client.js');
+  const hostBridge = fs.readFileSync(path.join(repo, 'scripts/fixtures/webview-host-bridge.js'), 'utf8')
+    .replace('__SMOKE_HOST_CONFIG__', JSON.stringify({ input, pickedInput, project }));
+  const driver = fs.readFileSync(path.join(repo, 'scripts/fixtures/webview-package.js'), 'utf8')
+    .replace('__SMOKE_CONFIG__', JSON.stringify({ input, pickedInput, project, messages: JSON.parse(fs.readFileSync(path.join(repo, 'i18n/en-US.json'), 'utf8')) }));
+  const hostFile = path.join(workdir, 'host-bridge.js');
+  const scriptFile = path.join(workdir, 'driver.js');
+  fs.writeFileSync(hostFile, hostBridge);
   const harness = path.join(workdir, 'webview-smoke');
-  fs.writeFileSync(scriptFile, script);
+  fs.writeFileSync(scriptFile, driver);
   run('xcrun', ['swiftc', '-swift-version', '5', path.join(repo, 'scripts/fixtures/webview-smoke.swift'), '-o', harness], 60_000);
-  const log = run(harness, [path.join(root, 'bin/concatd-macos'), scriptFile], 85_000);
-  const result = JSON.parse(log.trim().split('\n').at(-1));
-  assert.equal(result.phase, 'done');
-  assert.equal(result.checks.length, 5);
-  console.log(JSON.stringify(result, null, 2));
+  let result;
+  let harnessStatus = 0;
+  try {
+    const log = run(harness, [root, hostFile, scriptFile, project, input, pickedInput], 75_000);
+    result = JSON.parse(log.trim().split('\n').at(-1));
+  } catch (error) {
+    let payload;
+    try { payload = JSON.parse(error.stdout); } catch {}
+    if (!payload || typeof payload.phase !== 'string') throw error;
+    result = payload;
+    harnessStatus = error.status || 1;
+  }
+  if (result.phase === 'error') {
+    console.log(JSON.stringify(result));
+    process.exitCode = harnessStatus || 1;
+  } else {
+    assert.equal(result.phase, 'done');
+    assert.equal(result.mode, 'package');
+    for (const check of ['production UI health', 'production UI media import', 'production UI project round trip 1', 'production UI project round trip 2']) {
+      assert.ok(result.checks.includes(check), `Missing package check: ${check}`);
+    }
+    assert.ok(result.assets.some((asset) => /\/assets\/.*\.js$/.test(asset)), 'No target JavaScript bundle was loaded');
+    console.log(JSON.stringify(result, null, 2));
+  }
 } finally {
-  if (process.argv.includes('--keep')) console.log(`Retained diagnostics: ${workdir}`);
+  if (keep) console.log(`Retained diagnostics: ${workdir}`);
   else fs.rmSync(workdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

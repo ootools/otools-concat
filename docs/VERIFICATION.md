@@ -89,3 +89,49 @@ v0.1.0 仅提供 macOS Apple Silicon 资产，单合包 `packageMode=0`，市场
 - `npm run smoke:webview`：原生 macOS WKWebView 中完成健康检查、视频探针和中文/空格工程读写；验证 origin 为 `otools-plugin://localhost`。
 
 该修复尚未自动创建新 Release 或更新市场版本；发布前仍需按插件仓的正常流程重新打包并进行三平台原生验证。
+
+---
+
+# 2026-11-29 Review 回归修复（本地，未发布）
+
+针对 review 中的两个 P2：启动期 host file-open/drop 导入丢失，以及 `smoke-webview --root` 误测工作区源码。
+
+## 修复范围
+
+- `connectService()` 的并发调用共享同一个连接尝试；`importPaths()` 克隆并串行处理批次，绑定到收到该批次时的健康检查结果。失败尝试的导入不会借用后续 Retry 的客户端。
+- 健康检查成功前不公开客户端；失败时清理连接、以现有多语言“媒体服务不可用”文案结束等待，之后可以显式重试并重新选择素材。忙碌状态持续到所有已排队批次结束。
+- 客户端使用 `shallowRef` 保存原始实例，避免 Vue 深层代理改变类实例身份和返回类型。没有新增或改写八语种用户文案。
+- `smoke-webview --root` 从所选包加载 `dist/index.html` 和真实 JavaScript/CSS assets，不再转译 `src/host/service.ts` 代替目标产物；旧 `--client-source` 替代入口已移除，源码 transport 回归仍由 `scripts/service-client.test.mjs` 覆盖。
+- WKWebView 使用测试专用 SDK host bridge 与隔离 world 的 DOM driver，报告实际载入的包内 assets；夹具只为 HTML 增加限制外部资源的测试 CSP，包内 JavaScript/CSS 不变，也不重构生产 bundle。
+- 对新解包目录，先按宿主安装规则赋予声明的 sidecar 执行权限；真实 concatd 启动并准备好自带 FFmpeg/FFprobe 权限后，夹具才生成测试素材。runner 不会先调用尚未准备权限的媒体工具，也不依赖工作区 FFmpeg 代测。
+
+## 本轮验证
+
+macOS arm64，本地工作树：
+
+- `npm test`：**50/50** 通过，其中 store SSR 回归 **8 项**：启动等待、并发串行/去重、健康失败和重试、重试隔离、探针失败、挂载前导入、适配器启动失败、客户端实例身份。
+- `npm run test:src`：**18/18** 通过，包括媒体/渲染逻辑；`npm test` 同时保留八语种键/占位符一致性检查。
+- `npm run build`：Vue/TypeScript 检查与 Vite 构建通过。仅有既存 dialog shim 静态/动态导入混用提示。
+- `npm run smoke`：concatd 握手、工程读写、探针、缩略图、QOI 覆盖层及 H.264/AAC 导出通过，输出时长 **2.00 秒**。
+- `npm run smoke:webview`：WKWebView 载入当前 `dist`，通过 **8 项**生产 UI 检查：健康就绪、就绪前文件事件、文件选择导入、缩略图 CORS，以及两轮工程保存和重开。素材/工程路径含 Unicode 和空格。
+- `npm run test:webview`：**6/6** 通过（1 个父测试 + 5 个场景）：拒绝未绑定 fetch 的坏包、拒绝缺失 JS assets、拒绝越界 dist 符号链接、刚安装目录的执行权限准备、正常包的真实 UI 流程。
+- `node scripts/pack-plugin.mjs --platforms macos` 与 `node scripts/verify-plugin.mjs`：本地正式模式 `.oplg` 的 27 项 ZIP 内容、CRC、manifest、哈希和平台标志检查通过。未发布该产物。
+- 将该 `.oplg` 解包到临时目录，模拟宿主只给 sidecar 可执行权限、媒体工具初始为 0644，再用 `smoke-webview --root` 验证：**8 项 UI 检查全部通过**。测试后临时目录已清理。
+- 另对本机仍安装的旧 v0.1.1 执行 `--root`：确认实际加载 `index-C8tuq6Ox.js` 后在启动导入检查失败，不再得到原先代测源码的“通过”。已安装插件未被替换。
+- `git diff --check`：通过。
+
+开发时先观察到原实现的启动导入/并发连接回归失败和坏包误报通过；后续新增的客户端身份测试、初始 0644 媒体工具测试也分别复现失败后再修复。
+
+## 覆盖边界
+
+原生包测试驱动真实 Vue UI 与 concatd，但宿主 SDK 桥是测试夹具，不等于完整 OTools 宿主安装/GUI 验收；本轮没有重跑 Windows/Linux 原生验证，也没有逐语种视觉审校或视频/音频播放验收。媒体导出由独立 sidecar 冒烟覆盖，不应将 WebView 检查描述为播放/导出全流程覆盖。
+
+版本号仍为 0.1.1；本次未提交、未推送、未创建 Release、未更新市场数据、未替换已安装插件，也未修改父仓子模块指针。
+
+
+# v0.1.2 发布准备（2026-11-29）
+
+用户在上述本地回归通过后明确要求提交并发布新版。将 package/plugin/Cargo 及 lockfile 同步为 0.1.2，沿用 macOS arm64、Windows x64、Linux x64 分包；本轮使用新标签 `plugin-otools-concat-v0.1.2`，不移动旧标签。发布流程与最终确认记录见本节后续更新；在三平台 CI、Release 和市场回读完成前，不把准备状态视为已发布。
+
+
+v0.1.2 发版前本机验证已重新执行：脚本 50/50、源码 18/18、锁定依赖的 Rust 运行时权限测试 2/2、前端与 release sidecar 构建、服务冒烟、原生 WebView 8 项 UI 检查、原生包回归 6/6、macOS 正式分包打包/校验与宿主权限模拟解包导出冒烟均通过。三平台公开发布结果待 CI 后确认。
