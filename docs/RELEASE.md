@@ -1,21 +1,19 @@
-# Concat v0.1.2
+# Concat v0.1.3 — 六平台 / Six native targets
 
-修复安装后 WebView 导入失败，以及服务启动期间文件导入丢失的问题。
+- 新增 **macOS Intel x64、Windows ARM64、Linux ARM64** 安装包；保留 macOS Apple Silicon、Windows x64 和 Linux x64。
+- 六个平台都包含架构匹配的 `concatd`、FFmpeg 和 FFprobe，无需额外安装媒体工具。
+- 沿用 SHA256 锁定的 FFmpeg 9.0.2 / x264 r3222 源码与许可证；Windows ARM64 交叉编译器同样锁定版本及摘要。Windows ARM64 使用可移植 C 实现，未启用汇编优化。
+- 发布前分别在原生 OS/CPU runner 验证媒体编解码、Unicode/空格路径、sidecar 导出和实际安装包。两个 macOS 架构额外执行真实前端 WKWebView 回归。
+- 保留 v0.1.2 的服务就绪、启动导入队列及 WebKit 修复；保留八种界面语言和现有 Origin/Host/Bearer 认证。
 
-- 修复 macOS WKWebView 的 `fetch` 调用绑定；客户端只在媒体服务健康检查成功后可用，失败会清理连接，并提供八语种重试提示。
-- 启动期间通过文件关联、拖放或文件选择收到的素材会等待就绪并按顺序导入；失败请求不会混入后续重试，忙碌状态持续到队列处理完毕。
-- 预览图片、视频和音频使用正确的匿名 CORS 设置，保留媒体服务的 Origin/Host/令牌检查。
-- 加强原生 WebView 包回归：执行所选包的真实前端，验证启动导入、缩略图和 Unicode/空格路径工程保存与重开，并拒绝已知缺陷包、缺失资源和越界路径。
-- 保留中文、英文、日文、韩文、德文、俄文、西班牙文及阿拉伯文，无需额外安装 FFmpeg。
+要求：OTools 0.9.8+；macOS 12+；Windows x64 为 Windows 10+、ARM64 为 Windows 11 ARM；Linux x64 为 glibc 2.35+、ARM64 为 glibc 2.39+（例如 Ubuntu 24.04 ARM64）。
 
-平台：Windows x64（Windows 10+）、Linux x64（glibc 2.35+，例如 Ubuntu 22.04+）、macOS arm64（macOS 12+）；OTools 0.9.8+。Windows ARM、Linux ARM 和 Intel Mac 暂无对应资产。
-
-验证范围：原生 CI 覆盖三平台服务、媒体导出和安装包；真实 WebView UI 回归在 macOS 验证，未进行三平台宿主 GUI 或八语种逐界面人工验收。
+验证边界：Windows/Linux 验证原生服务、媒体和安装包，未宣称宿主 GUI 自动验收；八语种有键值一致性回归，未逐界面人工验收。
 
 ## English
 
-- Fix WebKit fetch binding and release failed media-service sessions before retrying.
-- Queue startup imports behind verified readiness, preserve batch ordering, and isolate failed attempts from later retries.
-- Apply anonymous CORS to media elements without weakening service authentication.
-- Verify the actual packaged frontend in native WebView tests, including startup imports, thumbnails, Unicode project round trips and negative package controls.
-- Retain all eight UI languages and bundled offline media tools for macOS arm64, Windows x64 and Linux x64.
+- Add native macOS Intel, Windows ARM64 and Linux ARM64 packages alongside the three existing targets.
+- Bundle architecture-matched sidecars and source-built FFmpeg/FFprobe. Keep locked sources, corresponding source archives, licenses, dependency checks and checksums.
+- Require native per-architecture encode/probe/decode, service and installed-package smoke tests; run real-frontend WKWebView checks on both macOS architectures.
+- Windows ARM64 uses portable C implementations without assembly acceleration. Linux ARM64 requires glibc 2.39+; Linux x64 retains glibc 2.35+.
+- Retain all eight UI languages, v0.1.2 startup-import fixes and strict local-service authentication. Windows/Linux host GUI and manual per-screen localization acceptance are not claimed.

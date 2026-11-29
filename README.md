@@ -11,8 +11,8 @@ Rust 应用（Slint + 原生 FFmpeg + 本地 AI），本插件是**重新实现*
 也可在 [最新 Release](https://github.com/ootools/otools-concat/releases/latest)
 下载 `.oplg`，通过 OTools 本地安装。
 
-当前版本 v0.1.2，平台矩阵：**Windows x64（Windows 10+）、Linux x64（glibc 2.35+，如 Ubuntu 22.04+）、macOS Apple Silicon（arm64，macOS 12+）**，需 OTools 0.9.8+。
-每个平台包内含对应的媒体服务和 FFmpeg，无需额外安装。Intel Mac、Windows ARM、Linux ARM 尚无对应产物。验证范围见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
+v0.1.3 平台矩阵：**Windows x64（Windows 10+）/ ARM64（Windows 11 ARM）、Linux x64（glibc 2.35+，如 Ubuntu 22.04+）/ ARM64（glibc 2.39+，如 Ubuntu 24.04+）、macOS Apple Silicon / Intel（macOS 12+）**，需 OTools 0.9.8+。
+每个平台包内含对应的媒体服务和 FFmpeg，无需额外安装。六种架构分别打包，并在各自原生 runner 验证。验证范围见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
 
 ## 功能（v0.1）
 
@@ -57,7 +57,7 @@ cargo check --manifest-path service/Cargo.toml
 cargo build --release --manifest-path service/Cargo.toml
 cp service/target/release/concatd bin/concatd-macos
 
-# 媒体运行时（macOS arm64；或复用 otools-uniplayer 的已验证产物）
+# 媒体运行时（当前原生 macOS 架构；Windows/Linux 见发布工作流）
 node scripts/build-media-runtime.mjs
 
 # 端到端冒烟（无需宿主：握手→probe→缩略图→QOI→渲染→校验）
@@ -73,7 +73,7 @@ node scripts/verify-plugin.mjs dist-pack
 
 ## 发布
 
-推 `v<版本>` 标签触发 `.github/workflows/release-plugin.yml`：从锁定源码构建三平台运行时，在各自原生 runner 验证媒体服务后打包，再发布 Release 和市场。
+推 `v<版本>` 标签触发 `.github/workflows/release-plugin.yml`：从锁定源码构建六平台运行时，在各自原生 runner 验证媒体服务后打包，再发布 Release 和市场。
 手动运行不填 release_tag 时仅构建验证；补发填写已存在的标签并开启 publish_market。平台包使用 `packageMode=1`，仅发布实际构建成功的平台 URL。
 
 ## 许可

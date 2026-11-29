@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { macOSRuntimeTarget } from './runtime-targets.mjs';
+import { verifyExecutable } from './package-common.mjs';
+
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const cleanRuntimeEnvironment = () => ({ PATH: '/usr/bin:/bin', HOME: tmpdir(), TMPDIR: tmpdir(), LC_ALL: 'C' });
@@ -38,11 +41,10 @@ export function verifyMinimumMacOS(output, target = '12.0') {
   return minimum;
 }
 
-export async function inspectMacOSExecutable(path, minimumMacOS = '12.0') {
+export async function inspectMacOSExecutable(path, minimumMacOS = '12.0', architecture = process.arch) {
   const bytes = await readFile(path);
-  if (bytes.length < 32 || bytes.readUInt32LE(0) !== 0xfeedfacf || bytes.readUInt32LE(4) !== 0x100000c || bytes.readUInt32LE(12) !== 2) {
-    throw new Error('Media runtime must be a real arm64 Mach-O executable');
-  }
+  const target = macOSRuntimeTarget(architecture);
+  verifyExecutable(bytes, {suffix:target.suffix, os:'darwin', arch:architecture});
   if (!((await stat(path)).mode & 0o111)) throw new Error('Media runtime file is not executable');
   // Inspect load commands before executing. PATH isolation alone does not stop
   // the loader from finding Homebrew's absolute dylib paths.
@@ -157,10 +159,11 @@ async function runtimeFiles(directory, relative = '') {
   return files;
 }
 
-export async function verifyMediaRuntime({ root = repository, directory = join(root, 'resources/ffmpeg/macos'), candidate = false, smoke = true } = {}) {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Runtime verification currently supports macOS arm64 only');
+export async function verifyMediaRuntime({ root = repository, directory = join(root, 'resources/ffmpeg', macOSRuntimeTarget().suffix), candidate = false, smoke = true } = {}) {
+  if (process.platform !== 'darwin') throw new Error('Runtime verification requires native macOS');
+  const target = macOSRuntimeTarget();
   const metadata = JSON.parse(await readFile(join(directory, 'runtime.json'), 'utf8'));
-  if (metadata.schema !== 1 || metadata.platform !== 'macos' || metadata.architecture !== 'arm64') throw new Error('Runtime metadata target is invalid');
+  if (metadata.schema !== 1 || metadata.platform !== target.suffix || metadata.architecture !== target.architecture) throw new Error('Runtime metadata target is invalid');
   if (!candidate && (metadata.selfContained !== true || metadata.redistributable !== true)) throw new Error('Runtime is development-only, not a verified self-contained distribution');
   if (!metadata.configure.includes('--enable-gpl') || !metadata.configure.includes('--enable-libx264') ||
       !metadata.configure.includes('--disable-shared') || !metadata.configure.includes('--disable-autodetect') ||
@@ -195,7 +198,7 @@ export async function verifyMediaRuntime({ root = repository, directory = join(r
   if (actualConfiguration !== metadata.configure) throw new Error('Runtime configuration metadata does not match executable');
   const operations = smoke ? await smokeTestRuntime(directory) : undefined;
   if (operations && operations.versions.ffmpeg !== metadata.version) throw new Error('Runtime version does not match executable');
-  return { platform: 'macos', architecture: 'arm64', version: metadata.version, minimumMacOS, binaries, smoke: operations };
+  return { platform: target.suffix, architecture: target.architecture, version: metadata.version, minimumMacOS, binaries, smoke: operations };
 }
 
 function options(args) {
@@ -208,7 +211,7 @@ function options(args) {
     if (name === '--root') root = resolve(args[++index]);
     else directory = resolve(args[++index]);
   }
-  return { root, directory: directory ?? join(root, 'resources/ffmpeg/macos') };
+  return { root, directory: directory ?? join(root, 'resources/ffmpeg', macOSRuntimeTarget().suffix) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

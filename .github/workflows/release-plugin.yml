@@ -21,8 +21,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [windows, linux]
-    runs-on: ubuntu-22.04
+        include:
+          - target: windows
+            runner: ubuntu-22.04
+          - target: windows-arm
+            runner: ubuntu-22.04
+          - target: linux
+            runner: ubuntu-22.04
+          - target: linux-arm
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +38,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config nasm yasm gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config
+      - if: matrix.target == 'linux' || matrix.target == 'windows'
+        run: sudo apt-get install -y nasm yasm
+      - if: matrix.target == 'windows'
+        run: sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - name: Install SHA256-pinned Windows ARM64 cross compiler
+        if: matrix.target == 'windows-arm'
+        shell: bash
+        run: |
+          archive=llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$archive"
+          echo "e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/llvm-mingw"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/llvm-mingw" --strip-components=1
+          echo "LLVM_MINGW_ROOT=$RUNNER_TEMP/llvm-mingw" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: .media-runtime-cache/downloads
@@ -59,9 +81,19 @@ jobs:
           - target: windows
             runner: windows-2022
             exe: .exe
+            triple: x86_64-pc-windows-msvc
+          - target: windows-arm
+            runner: windows-11-arm
+            exe: .exe
+            triple: aarch64-pc-windows-msvc
           - target: linux
             runner: ubuntu-22.04
             exe: ''
+            triple: x86_64-unknown-linux-gnu
+          - target: linux-arm
+            runner: ubuntu-24.04-arm
+            exe: ''
+            triple: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -74,7 +106,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Assert native runner architecture
+        run: node --input-type=module -e "import {requireNativeTarget} from './scripts/runtime-targets.mjs'; requireNativeTarget('${{ matrix.target }}');"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
       - uses: actions/download-artifact@v4
         with:
           name: runtime-${{ matrix.target }}
@@ -83,13 +119,13 @@ jobs:
         run: node scripts/portable-runtime.mjs certify ${{ matrix.target }}
       - run: npm ci --no-audit --no-fund
       - run: npm test && npm run test:src && npm run build
-      - run: cargo test --locked --manifest-path service/Cargo.toml && cargo build --locked --release --manifest-path service/Cargo.toml
+      - run: cargo test --locked --manifest-path service/Cargo.toml --target ${{ matrix.triple }} && cargo build --locked --release --manifest-path service/Cargo.toml --target ${{ matrix.triple }}
         env:
-          RUSTFLAGS: ${{ matrix.target == 'windows' && '-C target-feature=+crt-static' || '' }}
+          RUSTFLAGS: ${{ startsWith(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
       - name: Stage native sidecar
         run: |
           mkdir -p bin
-          cp service/target/release/concatd${{ matrix.exe }} bin/concatd-${{ matrix.target }}${{ matrix.exe }}
+          cp service/target/${{ matrix.triple }}/release/concatd${{ matrix.exe }} bin/concatd-${{ matrix.target }}${{ matrix.exe }}
           chmod +x bin/concatd-* resources/ffmpeg/${{ matrix.target }}/ffmpeg* resources/ffmpeg/${{ matrix.target }}/ffprobe*
       - run: npm run smoke
       - run: node scripts/pack-plugin.mjs --platforms ${{ matrix.target }} --per-platform
@@ -101,7 +137,17 @@ jobs:
           path: dist-pack/${{ matrix.target }}
           if-no-files-found: error
   macos:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            runner: macos-15
+          - target: macos-intel
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -110,26 +156,40 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Assert native runner architecture
+        run: node --input-type=module -e "import {requireNativeTarget} from './scripts/runtime-targets.mjs'; requireNativeTarget('${{ matrix.target }}');"
+      - name: Install Intel assembler
+        if: matrix.target == 'macos-intel'
+        run: brew list nasm >/dev/null 2>&1 || brew install nasm
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci --no-audit --no-fund
       - run: npm test && npm run test:src && npm run build
       - run: cargo test --locked --manifest-path service/Cargo.toml && cargo build --locked --release --manifest-path service/Cargo.toml
-      - run: mkdir -p bin && cp service/target/release/concatd bin/concatd-macos && chmod +x bin/concatd-macos
+      - run: mkdir -p bin && cp service/target/release/concatd bin/concatd-${{ matrix.target }} && chmod +x bin/concatd-${{ matrix.target }}
       - uses: actions/cache@v4
         with:
-          path: resources/ffmpeg/macos
-          key: macos-runtime-${{ hashFiles('runtime-source-lock.json', 'scripts/build-media-runtime.mjs', 'scripts/verify-media-runtime.mjs') }}
+          path: resources/ffmpeg/${{ matrix.target }}
+          key: ${{ matrix.target }}-runtime-v2-${{ hashFiles('runtime-source-lock.json', 'scripts/build-media-runtime.mjs', 'scripts/verify-media-runtime.mjs', 'scripts/runtime-targets.mjs', 'scripts/package-common.mjs') }}
       - name: Build locked macOS runtime if absent
-        run: test -f resources/ffmpeg/macos/runtime.json || node scripts/build-media-runtime.mjs --jobs 4
+        run: test -f resources/ffmpeg/${{ matrix.target }}/runtime.json || node scripts/build-media-runtime.mjs --jobs 4
       - run: node scripts/verify-media-runtime.mjs
       - run: npm run smoke
-      - run: node scripts/pack-plugin.mjs --platforms macos --per-platform
-      - run: node scripts/verify-plugin.mjs dist-pack/macos
+      - run: npm run smoke:webview
+      - run: node scripts/pack-plugin.mjs --platforms ${{ matrix.target }} --per-platform
+      - run: node scripts/verify-plugin.mjs dist-pack/${{ matrix.target }}
       - run: node scripts/smoke-package.mjs
       - uses: actions/upload-artifact@v4
+        if: failure()
         with:
-          name: package-macos
-          path: dist-pack/macos
+          name: build-logs-${{ matrix.target }}
+          path: |
+            .media-runtime-cache/**/*.log
+            .media-runtime-cache/**/config.log
+          include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: dist-pack/${{ matrix.target }}
           if-no-files-found: error
   publish:
     needs: [portable, macos]
@@ -151,7 +211,7 @@ jobs:
           path: release-assets
       - name: Verify all platform packages
         run: |
-          for platform in macos windows linux; do
+          for platform in macos macos-intel windows windows-arm linux linux-arm; do
             node scripts/verify-plugin.mjs "release-assets/package-$platform"
           done
       - name: Publish verified release and market entry
@@ -168,7 +228,7 @@ jobs:
           export COMMIT_SHA="$(git rev-parse HEAD)"
           node scripts/publish-market.mjs preflight
           node scripts/release-policy.mjs
-          node --input-type=module -e "import fs from 'node:fs'; fs.writeFileSync('release-assets/meta.json',JSON.stringify({platforms:['macos','windows','linux']}));"
+          node --input-type=module -e "import fs from 'node:fs'; fs.writeFileSync('release-assets/meta.json',JSON.stringify({platforms:['macos','macos-intel','windows','windows-arm','linux','linux-arm']}));"
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --title "Concat v$RELEASE_VERSION" --notes-file docs/RELEASE.md
           fi

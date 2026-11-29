@@ -6,6 +6,7 @@ export async function validateRuntimeMetadata(root, target, { formal = false } =
   const directory = resolve(root, 'resources/ffmpeg', target.suffix);
   const metadata = JSON.parse(await readFile(resolve(directory, 'runtime.json'), 'utf8'));
   if (metadata.platform !== target.suffix || !metadata.source || !metadata.configure || !metadata.license) throw new Error(`Runtime source/license record incomplete: ${target.suffix}`);
+  if (metadata.architecture !== target.arch) throw new Error(`Runtime architecture mismatch: ${target.suffix}`);
   if (!/GPL/.test(metadata.license) || /(?:^|\s)--enable-nonfree(?:\s|$)/.test(metadata.configure)) throw new Error(`Invalid runtime license/configuration: ${target.suffix}`);
   if (!metadata.sha256 || typeof metadata.sha256 !== 'object') throw new Error(`Missing runtime hashes: ${target.suffix}`);
   const extension = target.os === 'win32' ? '.exe' : '';

@@ -5,6 +5,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectMacOSExecutable, verifyMediaRuntime } from './verify-media-runtime.mjs';
 
+import { macOSRuntimeTarget } from './runtime-targets.mjs';
+
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const command = (tool, args, options = {}) => execFileSync(tool, args, { encoding: 'utf8', timeout: 30_000,
@@ -35,8 +37,8 @@ export function validateArchiveEntries(names, verbose) {
 }
 
 function validateLock(lock) {
-  if (lock.schema !== 1 || lock.target?.platform !== 'macos' || lock.target?.architecture !== 'arm64' || lock.target?.minimumMacOS !== '12.0') {
-    throw new Error('Only locked macOS arm64 deployment target 12.0 is supported');
+  if (lock.schema !== 1 || lock.target?.platform !== 'macos' || JSON.stringify(lock.target?.architectures) !== JSON.stringify(['arm64', 'x64']) || lock.target?.minimumMacOS !== '12.0') {
+    throw new Error('Only locked macOS arm64/x64 deployment target 12.0 is supported');
   }
   for (const name of ['ffmpeg', 'x264']) {
     const source = lock.sources?.[name];
@@ -117,8 +119,8 @@ export async function recordFile(directory, relative, bytes, sha256) {
   sha256[relative] = hash(bytes);
 }
 
-async function replaceRuntime(root, candidate) {
-  const destination = join(root, 'resources/ffmpeg/macos');
+async function replaceRuntime(root, candidate, suffix) {
+  const destination = join(root, 'resources/ffmpeg', suffix);
   const parent = dirname(destination);
   await mkdir(parent, { recursive: true });
   let exists = false;
@@ -130,9 +132,9 @@ async function replaceRuntime(root, candidate) {
     await readFile(join(destination, 'runtime.json'), 'utf8');
     const backups = join(root, '.tempbackups');
     await mkdir(backups, { recursive: true });
-    backup = await mkdtemp(join(backups, 'media-runtime-macos.'));
-    await cp(destination, join(backup, 'macos'), { recursive: true, errorOnExist: true });
-    old = join(parent, `macos.previous-${process.pid}-${Date.now()}`);
+    backup = await mkdtemp(join(backups, `media-runtime-${suffix}.`));
+    await cp(destination, join(backup, suffix), { recursive: true, errorOnExist: true });
+    old = join(parent, `${suffix}.previous-${process.pid}-${Date.now()}`);
     await rename(destination, old);
   }
   try {
@@ -157,7 +159,8 @@ export async function buildMediaRuntime(options) {
   archives.ffmpeg = await acquireSource('ffmpeg', lock.sources.ffmpeg, options.ffmpegSource, cache);
   archives.x264 = await acquireSource('x264', lock.sources.x264, options.x264Source, cache);
   if (sourcesOnly) return { archives, sourceHashesVerified: true };
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Media runtime build currently supports macOS arm64 only');
+  if (process.platform !== 'darwin') throw new Error('Media runtime build requires native macOS');
+  const target = macOSRuntimeTarget();
   const cleanPath = '/usr/bin:/bin:/usr/sbin:/sbin';
   const appleEnv = { PATH: cleanPath, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR ?? '/tmp', LC_ALL: 'C' };
   const clang = command('/usr/bin/xcrun', ['--find', 'clang'], { env: appleEnv }).trim();
@@ -176,14 +179,15 @@ export async function buildMediaRuntime(options) {
     pkgConfig = command('/bin/zsh', ['-lc', 'command -v pkg-config']).trim();
   }
   if (!isAbsolute(pkgConfig)) throw new Error('An absolute build-time pkg-config executable is required');
-  const flags = `-arch arm64 -isysroot ${sdk} -mmacosx-version-min=${minimumMacOS}`;
+  const flags = `-arch ${target.clangArch} -isysroot ${sdk} -mmacosx-version-min=${minimumMacOS}`;
   const env = { ...appleEnv, CC: clang, CXX: command('/usr/bin/xcrun', ['--find', 'clang++'], { env: appleEnv }).trim(),
     AR: '/usr/bin/ar', RANLIB: '/usr/bin/ranlib', STRIP: '/usr/bin/strip', SDKROOT: sdk, MACOSX_DEPLOYMENT_TARGET: minimumMacOS,
     CFLAGS: flags, LDFLAGS: flags, PKG_CONFIG: pkgConfig, PKG_CONFIG_PATH: '', PKG_CONFIG_LIBDIR: join(prefix, 'lib/pkgconfig'),
     PKG_CONFIG_SYSROOT_DIR: '' };
-  const x264Configure = [`--prefix=${prefix}`, '--host=aarch64-apple-darwin', '--enable-static', '--enable-pic', '--disable-cli',
+  const x264Configure = [`--prefix=${prefix}`, `--host=${target.host}`, '--enable-static', '--enable-pic', '--disable-cli',
     '--disable-opencl', '--disable-avs', '--disable-swscale', '--disable-lavf', '--disable-ffms', '--disable-gpac', '--disable-lsmash',
     '--bit-depth=all', `--extra-cflags=${flags}`, `--extra-ldflags=${flags}`];
+  if (target.architecture === 'x64') env.AS = command('/bin/zsh', ['-lc', 'command -v nasm']).trim();
   const logs = {};
   const x264ConfigLog = join(builds.x264, 'configure-output.log');
   await runBuild('/bin/bash', [join(sources.x264, 'configure'), ...x264Configure], builds.x264, env, 'Configuring locked x264 static 8/10-bit', x264ConfigLog);
@@ -192,33 +196,36 @@ export async function buildMediaRuntime(options) {
   const libraryFiles = await readdir(join(prefix, 'lib'));
   if (!libraryFiles.includes('libx264.a') || libraryFiles.some(name => /\.(dylib|so)(\.|$)/.test(name))) throw new Error('x264 prefix must contain only our static library');
   const ffmpegPrefix = join(builds.ffmpeg, 'install');
-  const ffmpegConfigure = [`--prefix=${ffmpegPrefix}`, '--target-os=darwin', '--arch=aarch64', `--cc=${clang}`, `--cxx=${env.CXX}`,
+  const ffmpegConfigure = [`--prefix=${ffmpegPrefix}`, '--target-os=darwin', `--arch=${target.ffmpegArch}`, `--cc=${clang}`, `--cxx=${env.CXX}`,
     '--enable-static', '--disable-shared', '--disable-autodetect', '--enable-gpl', '--enable-version3', '--enable-libx264',
     '--disable-network', '--disable-opencl', '--disable-ffplay', '--disable-doc', '--enable-ffmpeg', '--enable-ffprobe',
     '--enable-videotoolbox', '--enable-audiotoolbox', `--pkg-config=${pkgConfig}`, '--pkg-config-flags=--static',
+    ...(target.architecture === 'x64' ? [`--x86asmexe=${env.AS}`] : []),
     `--extra-cflags=${flags} -I${join(prefix, 'include')}`, `--extra-ldflags=${flags} -L${join(prefix, 'lib')}`];
   await runBuild('/bin/sh', [join(sources.ffmpeg, 'configure'), ...ffmpegConfigure], builds.ffmpeg, env, 'Configuring FFmpeg without external autodetection or networking', join(builds.ffmpeg, 'configure-output.log'));
   logs.ffmpeg = join(builds.ffmpeg, 'make-output.log');
   await runBuild('/usr/bin/make', [`-j${jobs}`, 'ffmpeg', 'ffprobe'], builds.ffmpeg, env, `Compiling FFmpeg/ffprobe with ${jobs} jobs`, logs.ffmpeg);
-  return finalizeMediaRuntime({ root, lock, lockBytes, archives, sources, builds, prefix, minimumMacOS, clang, sdk, appleEnv, cleanPath, jobs, x264Configure, ffmpegConfigure, logs });
+  return finalizeMediaRuntime({ root, lock, lockBytes, archives, sources, builds, prefix, minimumMacOS, clang, sdk, appleEnv, cleanPath, jobs, x264Configure, ffmpegConfigure, logs, target });
 }
 
-export async function finalizeMediaRuntime({ root, lock, lockBytes, archives, sources, builds, prefix, minimumMacOS, clang, sdk, appleEnv, cleanPath, jobs, x264Configure, ffmpegConfigure, logs }) {
+export async function finalizeMediaRuntime({ root, lock, lockBytes, archives, sources, builds, prefix, minimumMacOS, clang, sdk, appleEnv, cleanPath, jobs, x264Configure, ffmpegConfigure, logs, target }) {
   // This stage is also callable after a verification-only failure without
   // recompiling. Recheck source hashes and actual binaries rather than trust
   // cached build directories or a prior candidate's metadata.
   validateLock(lock);
+  target ??= macOSRuntimeTarget();
+  const suffix = target.suffix;
   for (const name of ['ffmpeg', 'x264']) await verifySourceArchive(archives[name], lock.sources[name].sha256);
   const runtimeParent = join(root, 'resources/ffmpeg');
   await mkdir(runtimeParent, { recursive: true });
-  const candidate = await mkdtemp(join(runtimeParent, '.macos-candidate.'));
+  const candidate = await mkdtemp(join(runtimeParent, `.${suffix}-candidate.`));
   const sha256 = {};
   const binaries = {};
   for (const name of ['ffmpeg', 'ffprobe']) {
     await copyFile(join(builds.ffmpeg, name), join(candidate, name));
     await chmod(join(candidate, name), 0o755);
     command('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', join(candidate, name)], { env: appleEnv });
-    binaries[name] = await inspectMacOSExecutable(join(candidate, name), minimumMacOS);
+    binaries[name] = await inspectMacOSExecutable(join(candidate, name), minimumMacOS, target.architecture);
     sha256[name] = binaries[name].sha256;
   }
   for (const name of ['ffmpeg', 'x264']) {
@@ -230,6 +237,8 @@ export async function finalizeMediaRuntime({ root, lock, lockBytes, archives, so
   await recordFile(candidate, 'sources/runtime-source-lock.json', lockBytes, sha256);
   await recordFile(candidate, 'sources/build-media-runtime.mjs', await readFile(fileURLToPath(import.meta.url)), sha256);
   await recordFile(candidate, 'sources/verify-media-runtime.mjs', await readFile(join(dirname(fileURLToPath(import.meta.url)), 'verify-media-runtime.mjs')), sha256);
+  await recordFile(candidate, 'sources/runtime-targets.mjs', await readFile(join(repository, 'scripts/runtime-targets.mjs')), sha256);
+  await recordFile(candidate, 'sources/package-common.mjs', await readFile(join(repository, 'scripts/package-common.mjs')), sha256);
   await recordFile(candidate, 'sources/ffmpeg-config.h', await readFile(join(builds.ffmpeg, 'config.h')), sha256);
   await recordFile(candidate, 'sources/ffmpeg-config.mak', await readFile(join(builds.ffmpeg, 'ffbuild/config.mak')), sha256);
   await recordFile(candidate, 'sources/x264-config.h', await readFile(join(builds.x264, 'config.h')), sha256);
@@ -239,7 +248,7 @@ export async function finalizeMediaRuntime({ root, lock, lockBytes, archives, so
   const configure = versionText.match(/^configuration: (.+)$/m)?.[1];
   if (version !== lock.sources.ffmpeg.version || !configure) throw new Error('Compiled runtime version/configuration does not match source lock');
   const dynamicLibraries = [...new Set(Object.values(binaries).flatMap(binary => binary.dependencies))].sort().map(path => ({ path, system: true }));
-  const metadata = { schema: 1, platform: 'macos', architecture: 'arm64', minimumMacOS, version, configure,
+  const metadata = { schema: 1, platform: suffix, architecture: target.architecture, minimumMacOS, version, configure,
     license: 'GPL-3.0-or-later', source: { url: lock.sources.ffmpeg.url, upstream: lock.sources.ffmpeg.upstream, sourceDownloaded: true,
       ffmpeg: { ...lock.sources.ffmpeg, archive: `sources/${lock.sources.ffmpeg.archive}`, configure: ffmpegConfigure, sourceDownloaded: true },
       x264: { ...lock.sources.x264, archive: `sources/${lock.sources.x264.archive}`, configure: x264Configure, sourceDownloaded: true } },
@@ -248,7 +257,7 @@ export async function finalizeMediaRuntime({ root, lock, lockBytes, archives, so
       environment: { PATH: cleanPath, PKG_CONFIG_LIBDIR: join(prefix, 'lib/pkgconfig'), MACOSX_DEPLOYMENT_TARGET: minimumMacOS },
       logs }, sha256, dynamicLibraries, selfContained: false, redistributable: false,
     signing: 'ad-hoc; codesign --verify --strict passed; SHA256 recorded after signing',
-    limitation: 'Only macOS arm64 built/verified. Built-in AV1 is hardware-only, software AV1 is not supplied or verified. No other platform runtime is certified.' };
+    limitation: 'This runtime is certified only for its declared native architecture. Built-in AV1 is hardware-only; software AV1 is not supplied or verified.' };
   await writeFile(join(candidate, 'runtime.json'), JSON.stringify(metadata, null, 2) + '\n');
   console.log('Checking candidate signatures, minimum macOS, source/license hashes and real relocated media operations');
   const report = await verifyMediaRuntime({ root, directory: candidate, candidate: true });
@@ -260,9 +269,9 @@ export async function finalizeMediaRuntime({ root, lock, lockBytes, archives, so
   await writeFile(join(candidate, 'runtime.json'), JSON.stringify(metadata, null, 2) + '\n');
   // Recheck the distributable metadata itself before touching the existing tree.
   await verifyMediaRuntime({ root, directory: candidate, smoke: false });
-  const backup = await replaceRuntime(root, candidate);
-  console.log(`Verified self-contained macOS arm64 FFmpeg ${version} installed; old runtime backup ${backup ?? 'none'}`);
-  return { directory: join(root, 'resources/ffmpeg/macos'), backup, version, selfContained: true, redistributable: true, logs, verification: metadata.verification };
+  const backup = await replaceRuntime(root, candidate, suffix);
+  console.log(`Verified self-contained ${suffix} FFmpeg ${version} installed; old runtime backup ${backup ?? 'none'}`);
+  return { directory: join(root, 'resources/ffmpeg', suffix), backup, version, selfContained: true, redistributable: true, logs, verification: metadata.verification };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

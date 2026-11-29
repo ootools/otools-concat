@@ -2,6 +2,14 @@
 import Cocoa
 import WebKit
 
+#if arch(arm64)
+let platformSuffix = "macos"
+#elseif arch(x86_64)
+let platformSuffix = "macos-intel"
+#else
+#error("Unsupported macOS architecture")
+#endif
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
@@ -32,7 +40,7 @@ final class WebViewSmoke: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, 
         // stdout (ready). Do not run tools before the real installation boots.
         for (index, path) in fixturePaths.enumerated() {
             let tool = Process()
-            tool.executableURL = root.appendingPathComponent("resources/ffmpeg/macos/ffmpeg")
+            tool.executableURL = root.appendingPathComponent("resources/ffmpeg/\(platformSuffix)/ffmpeg")
             tool.arguments = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=1",
                               "-f", "lavfi", "-i", "sine=frequency=\(index == 0 ? 440 : 660):duration=1", "-c:v", "libx264", "-preset", "ultrafast",
                               "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-y", path]
@@ -141,7 +149,7 @@ final class WebViewSmoke: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, 
                     reply(id, NSNull(), "invalid sidecar spawn"); return
                 }
                 started = true
-                child.executableURL = root.appendingPathComponent("bin/concatd-macos")
+                child.executableURL = root.appendingPathComponent("bin/concatd-\(platformSuffix)")
                 child.currentDirectoryURL = root
                 child.arguments = ["--stdio"]
                 child.standardInput = input

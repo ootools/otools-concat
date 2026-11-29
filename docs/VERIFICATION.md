@@ -135,3 +135,10 @@ macOS arm64，本地工作树：
 
 
 v0.1.2 发版前本机验证已重新执行：脚本 50/50、源码 18/18、锁定依赖的 Rust 运行时权限测试 2/2、前端与 release sidecar 构建、服务冒烟、原生 WebView 8 项 UI 检查、原生包回归 6/6、macOS 正式分包打包/校验与宿主权限模拟解包导出冒烟均通过。三平台公开发布结果待 CI 后确认。
+
+## v0.1.3 six-platform release preparation (2026-11-29)
+
+- Extends source-locked runtime builds to macOS x64, Windows ARM64 and Linux ARM64; shared target settings reject non-native certification and mismatched metadata architectures.
+- Native CI targets: macos-15 / macos-15-intel, windows-2022 / windows-11-arm, ubuntu-22.04 / ubuntu-24.04-arm. Publication requires all six package jobs.
+- Windows ARM64 compiler: upstream LLVM-MinGW 20261117 Ubuntu 22.04 x64 UCRT archive, SHA256 `e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701`; portable C media build (assembly disabled).
+- Local preflight: 56 script tests and 18 source tests passed before the final architecture-header regression was added; frontend build, locked Rust tests and all 8 native WKWebView checks passed. Full final counts and CI/publication evidence are recorded after release verification, not inferred from this preparation.

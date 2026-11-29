@@ -2,7 +2,7 @@
   "schema": 1,
   "target": {
     "platform": "macos",
-    "architecture": "arm64",
+    "architectures": ["arm64", "x64"],
     "minimumMacOS": "12.0"
   },
   "sources": {
