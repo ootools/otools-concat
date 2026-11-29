@@ -16,7 +16,7 @@ test('macOS settings retain deployment policy while selecting actual Intel or Ap
 test('portable runtime settings identify four actual native targets', () => {
   assert.equal(portableRuntimeTarget('linux-arm').arch,'arm64');
   assert.equal(portableRuntimeTarget('linux-arm').ffmpegArch,'aarch64');
-  assert.equal(portableRuntimeTarget('windows-arm','/opt/llvm-mingw').prefix,'/opt/llvm-mingw/bin/aarch64-w64-mingw32-');
+  assert.equal(portableRuntimeTarget('windows-arm','/opt/llvm-mingw').prefix,path.join('/opt/llvm-mingw','bin','aarch64-w64-mingw32-'));
   assert.equal(portableRuntimeTarget('windows-arm').os,'win32');
   assert.equal(portableRuntimeTarget('windows').arch,'x64');
   assert.throws(()=>portableRuntimeTarget('unsupported'),/Unsupported/);

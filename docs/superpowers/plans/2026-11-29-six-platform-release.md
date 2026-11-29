@@ -45,3 +45,8 @@ Files: version manifests/locks, README.md, docs/RELEASE.md, docs/VERIFICATION.md
 - Official upstream LLVM-MinGW release API checked: 20261117, Ubuntu 22.04 x64 compiler archive SHA256 pinned above.
 
 - TDD: target module absent → expected module-not-found RED; target tests GREEN. Workflow native coverage RED → GREEN. Final local npm script suite 57/57; source suite 18/18; Rust 2/2; build and real WKWebView 8 checks, sidecar export, formal macOS pack/installed archive smoke all passed.
+
+- Review finding (2026-11-30): Windows path.join uses backslashes; reproduced the POSIX-only test expectation with path.win32.join. Corrected the assertion to use native path.join, without changing compiler behavior.
+
+- First CI run 46280994572: all four portable runtime builds passed; both native macOS package jobs including WebView passed; native Windows x64/ARM64 certification passed. Both Windows test jobs reproduced only the separator assertion defect before Rust/package stages.
+- Independent read-only review returned no further concrete blockers. Ruling: after the test-only correction, use the full six-target publication workflow itself as the final gate; it cannot publish on a failed native package job. Do not claim six-platform release from the first run.
