@@ -142,3 +142,19 @@ v0.1.2 发版前本机验证已重新执行：脚本 50/50、源码 18/18、锁�
 - Native CI targets: macos-15 / macos-15-intel, windows-2022 / windows-11-arm, ubuntu-22.04 / ubuntu-24.04-arm. Publication requires all six package jobs.
 - Windows ARM64 compiler: upstream LLVM-MinGW 20261117 Ubuntu 22.04 x64 UCRT archive, SHA256 `e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701`; portable C media build (assembly disabled).
 - Local preflight: 56 script tests and 18 source tests passed before the final architecture-header regression was added; frontend build, locked Rust tests and all 8 native WKWebView checks passed. Full final counts and CI/publication evidence are recorded after release verification, not inferred from this preparation.
+
+
+## v0.1.3 六平台已发布（2026-11-30，Asia/Shanghai）
+
+- 发行源码提交：`242730c12fc9eac4bd82f0e674b1bd32b12e66b0`；轻量标签 `plugin-otools-concat-v0.1.3`。旧 v0.1.2 标签/Release 未移动或覆盖。
+- 正式流水线 `46282370031`：11/11 个任务成功，包括四个运行时源码构建、六个原生架构包测试和发布任务。首次构建 `46280994572` 中两个 Windows job 因测试断言写死 POSIX 分隔符失败；修正后正式流水线在 Windows x64/ARM64 均通过。
+- 本地复验：脚本 57/57、源码 18/18、Rust 2/2；前端及 locked release sidecar 构建通过；原生 WebView 正反例回归 6/6。
+- GitHub 正式 Release 非草稿、非预发布，且为 latest；六个 `.oplg` 均已从公开下载地址重新下载，字节数和 GitHub SHA256 一致，sidecar/FFmpeg/FFprobe 真实 CPU 头匹配，运行时源码/许可证记录及所有摘要有效。
+- 六包前端完全一致：`dist/assets/index-m1bQJxyc.js`，SHA256 `9d09ab35e17e2ee74c3b09a18e28f9c246f9fba86c3bfe65e754c89ff9bc305c`。
+- 两个 macOS 架构均在各自原生 runner 通过真实前端 WKWebView 检查。公开 macOS arm64 安装包还在本机按安装器权限（文件 0644，仅 sidecar 0755）解包，8/8 UI 检查通过，含启动导入、媒体缩略图和 Unicode/空格路径工程往返。
+- 市场公开 API 回读为 v0.1.3、`packageMode=1`，六个架构 URL 均指向本次已校验资产；旧单合包 `packageUrl` 为空。API 的三项 OS support 标志为数值 `1`。
+- 独立审查除已修复的 Windows 路径断言外，未发现其他具体发布阻断项。未替换本机旧插件安装；用户可通过市场升级。
+
+六包摘要、原生运行时验证、CI 任务及市场读回明细：[`verification-v0.1.3.json`](verification-v0.1.3.json)。
+
+边界：Linux ARM64 要求 glibc 2.39+，Windows ARM64 要求 Windows 11 ARM；其媒体运行时未启用汇编优化。未宣称 Windows/Linux 宿主 GUI 或八语种逐界面人工验收。

@@ -30,14 +30,14 @@ Files: scripts/runtime-targets.mjs (new), portable-runtime.mjs, build-media-runt
 Files: .github/workflows/release-plugin.yml, scripts/six-platform.test.mjs.
 - [x] Add failing regression for native runner coverage and all-six publish matrix.
 - [x] Add native macOS Intel/Linux ARM/Windows ARM package jobs, pinned LLVM-MinGW acquisition, correct CRT flags, and both macOS UI smokes.
-- [ ] Run local suites/build/Rust/macOS package smoke, review diff, synchronize version and release docs.
-- [ ] Commit and push main; dispatch build-only run. Inspect/fix any failures before tagging.
+- [x] Run local suites/build/Rust/macOS package smoke, review diff, synchronize version and release docs.
+- [x] Commit and push main; dispatch build-only run. Inspect/fix any failures before tagging.
 
 ## Task 3: Publish and prove
 Files: version manifests/locks, README.md, docs/RELEASE.md, docs/VERIFICATION.md, docs/verification-v0.1.3.json.
-- [ ] Verify all six native jobs and artifacts; immutable v0.1.3 tag, dispatch publish workflow.
-- [ ] Wait for successful release/market job; independently verify public six assets, digests, target headers, identical frontend and marketplace URLs.
-- [ ] Record evidence, commit/push docs; report actual release/run results.
+- [x] Verify all six native jobs and artifacts; immutable v0.1.3 tag, dispatch publish workflow.
+- [x] Wait for successful release/market job; independently verify public six assets, digests, target headers, identical frontend and marketplace URLs.
+- [x] Record evidence, commit/push docs; report actual release/run results.
 
 ## Execution ledger
 - Initial state: main clean at f204f13; remote latest v0.1.2. No six-platform work existed.
@@ -50,3 +50,5 @@ Files: version manifests/locks, README.md, docs/RELEASE.md, docs/VERIFICATION.md
 
 - First CI run 46280994572: all four portable runtime builds passed; both native macOS package jobs including WebView passed; native Windows x64/ARM64 certification passed. Both Windows test jobs reproduced only the separator assertion defect before Rust/package stages.
 - Independent read-only review returned no further concrete blockers. Ruling: after the test-only correction, use the full six-target publication workflow itself as the final gate; it cannot publish on a failed native package job. Do not claim six-platform release from the first run.
+
+- Completion (2026-11-30 Asia/Shanghai): tag plugin-otools-concat-v0.1.3 at 242730c; formal run 46282370031 all 11 jobs succeeded. Six public assets downloaded and compared to GitHub digests, native executable headers and source/runtime hashes verified, frontend identical and marketplace six URLs read back at 0.1.3. Public macOS arm64 archive passed 8 real UI checks with installer-like permissions. Local negative/positive WebView regressions 6/6. Evidence: docs/verification-v0.1.3.json.
